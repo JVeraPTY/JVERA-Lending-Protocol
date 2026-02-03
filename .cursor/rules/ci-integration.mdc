@@ -1,0 +1,69 @@
+---
+description: CI/CD y workflows de GitHub para JVERA Lending Protocol
+globs: .github/**/*
+alwaysApply: false
+---
+
+# CI / Integración — JVERA Lending Protocol
+
+## Stack del proyecto
+
+- **Build**: Hardhat (`npx hardhat compile`)
+- **Tests**: Hardhat + Mocha (`npx hardhat test`)
+- **No Foundry**: Los tests están en JavaScript; el proyecto no usa Forge.
+
+## Workflow recomendado
+
+```yaml
+name: test
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Compile
+        run: npx hardhat compile
+
+      - name: Test
+        run: npx hardhat test
+```
+
+## Disparadores
+
+- `push` / `pull_request` en main y develop (ejecución automática).
+- `workflow_dispatch` para lanzar manualmente.
+
+## Comandos
+
+| Paso | Comando | Descripción |
+|------|---------|-------------|
+| Build | `npx hardhat compile` | Compila Solidity 0.8.24, optimizer 200 runs |
+| Test | `npx hardhat test` | Mocha + Hardhat, tests en `test/*.js` |
+
+## Opcionales
+
+- **Gas reporter**: `REPORT_GAS=1 npx hardhat test` (si se quiere en CI).
+- **Contract sizer**: `npx hardhat size-contracts` (si existe el task).
+- **Coverage**: `npx hardhat coverage` (solidity-coverage está en el proyecto).
+
+## Cambios respecto a Foundry
+
+El workflow anterior usaba `forge build` y `forge test`. Este proyecto es Hardhat; usar siempre `npx hardhat compile` y `npx hardhat test` para que CI refleje los tests reales del repo.

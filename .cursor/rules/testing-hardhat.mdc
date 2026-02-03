@@ -1,0 +1,157 @@
+---
+description: Testing conventions for JVERA Lending Protocol (Hardhat + Mocha + Chai)
+globs: test/**/*.js
+alwaysApply: false
+---
+
+# Testing — Hardhat + Mocha + Chai
+
+## Stack
+
+- **Framework**: Hardhat + Mocha
+- **Assertions**: Chai
+- **Libraries**: `ethers`, `upgrades` (hardhat-upgrades)
+- **Comando**: `npx hardhat test` o `npm test`
+
+## Estructura
+
+```javascript
+const { expect } = require('chai')
+const { ethers, upgrades } = require('hardhat')
+
+describe('Lending Smart Contract', () => {
+  let JVERALendingFactory, JVERAMockFactory
+  let jveraLending, jveraToken
+  let accounts
+
+  before(async () => {
+    await upgrades.silenceWarnings()
+    JVERALendingFactory = await ethers.getContractFactory('JVERALending')
+    JVERAMockFactory = await ethers.getContractFactory('JVERAMock')
+    accounts = await ethers.getSigners()
+  })
+
+  beforeEach(async () => {
+    // Deploy fresh contracts para cada test (aislamiento)
+    // ...
+  })
+})
+```
+
+## Setup típico (JVERALending)
+
+1. Desplegar `JVERAMock` con símbolo y nombre.
+2. Desplegar proxy de `JVERALending` con `upgrades.deployProxy`.
+3. Mint y approve para el primer account (colateral y repay).
+
+```javascript
+beforeEach(async () => {
+  jveraToken = await JVERAMockFactory.connect(accounts[0]).deploy("JVERA", "JVERA")
+  await jveraToken.waitForDeployment()
+
+  jveraLending = await upgrades.deployProxy(
+    JVERALendingFactory,
+    [jveraToken.target, [jveraToken.target]],
+    { initializer: "initialize" }
+  )
+  await jveraLending.waitForDeployment()
+
+  await (await jveraToken.connect(accounts[0]).mint(1000, accounts[0].address)).wait()
+  await (await jveraToken.connect(accounts[0]).approve(jveraLending.target, 1000)).wait()
+})
+```
+
+## Nomenclatura de tests
+
+- Usar `"should ..."` para describir el comportamiento esperado.
+- Ser específico en el mensaje (qué condición, qué resultado).
+
+```javascript
+// ✅ GOOD
+it("should revert if amount is zero", async function () { ... })
+it("should supply collateral", async function () { ... })
+it("should update the contract state correctly when borrowing", async function () { ... })
+
+// ❌ BAD
+it("test borrow", async function () { ... })
+it("reverts", async function () { ... })
+```
+
+## Reverts y custom errors
+
+- Usar el nombre exacto del custom error (prefijo `JVERALending_`).
+- No incluir el selector; Hardhat/Chai resuelve el nombre.
+
+```javascript
+// ✅ GOOD
+await expect(jveraLending.borrow(0, 6)).to.be.rejectedWith(
+  "JVERALending_Amount_Cannot_Be_Zero"
+)
+await expect(jveraLending.repayLoan(100)).to.be.rejectedWith(
+  "JVERALending_No_Pending_Repayment"
+)
+
+// ❌ BAD
+await expect(...).to.be.reverted  // poco informativo
+await expect(...).to.be.rejectedWith("AmountCannotBeZero")  // nombre incorrecto
+```
+
+## Eventos
+
+- Verificar emisión de eventos con `.to.emit().withArgs()`.
+
+```javascript
+await expect(jveraLending.borrow(200, 6))
+  .to.emit(jveraLending, "Borrow")
+  .withArgs(accounts[0].address, 200)
+```
+
+## Flujo Supply → Borrow → Repay
+
+Para tests de borrow/repay, seguir este orden:
+
+1. `supply(asset, amount)` — colateral.
+2. `setCreditScore(initial, guarantor, kyc)` — si hace falta (threshold ~1000).
+3. `borrow(amount, loanLength)` — 3–12 meses.
+4. `repayLoan(amount)` — cuota mensual o múltiplos.
+
+```javascript
+await jveraLending.supply(jveraToken.target, 100)
+await (await jveraLending.setCreditScore(4000, 100, 100)).wait()
+await (await jveraLending.borrow(100, 10)).wait()
+await (await jveraLending.connect(accounts[0]).repayLoan(10)).wait()
+```
+
+## Assertions
+
+- Usar `expect(...).to.equal(value)` para valores.
+- BigInt: `100n` o `1000n` cuando el contrato devuelve `uint256`.
+- `contract.target` para la dirección del contrato desplegado (ethers v6).
+
+```javascript
+expect(await jveraLending.suppliedCollateral(accounts[0].address)).to.equal(100)
+expect(await jveraToken.balanceOf(accounts[0].address)).to.equal(1100n)
+```
+
+## Cuentas y signers
+
+- `accounts[0]` es el deployer por defecto.
+- Usar `.connect(accounts[n])` para llamar como otro usuario.
+- Útil para tests de permisos o múltiples usuarios.
+
+```javascript
+await jveraLending.connect(accounts[1]).supply(asset, amount)
+```
+
+## Transacciones
+
+- Esperar confirmación con `.wait()` cuando importe el resultado.
+- Encadenar: `await (await contract.method()).wait()`.
+
+## Casos a cubrir (referencia)
+
+- Inicialización: BASE_ASSET, assets soportados.
+- Supply: supply correcto, asset no soportado.
+- Borrow: amount 0, loan length inválido, ya borrowed, colateral insuficiente, credit score insuficiente, borrow exitoso.
+- Repay: sin préstamo pendiente, monto menor que cuota, repay exitoso.
+- Utilidades: `calculateRepaymentPerMonth`, credit score weights, `setCreditScore`, `setThreshold`.

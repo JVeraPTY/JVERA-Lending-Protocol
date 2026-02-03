@@ -1,0 +1,120 @@
+---
+description: Security checklist for JVERA Lending Protocol (DeFi, access control, reentrancy)
+globs: contracts/**/*.sol
+alwaysApply: false
+---
+
+# Seguridad DeFi — JVERA Lending Protocol
+
+## Checklist de seguridad
+
+Antes de mergear cambios en contratos, verificar:
+
+- [ ] Patrón CEI (Checks-Effects-Interactions)
+- [ ] Control de acceso en funciones administrativas
+- [ ] `_authorizeUpgrade` restringido
+- [ ] División por cero y overflow en cálculos
+- [ ] Validación de `approve`/`transferFrom` vs estado
+
+---
+
+## Patrón CEI (Checks-Effects-Interactions)
+
+Orden: 1) Validaciones, 2) Actualizar estado, 3) Llamadas externas (transfer, mint).
+
+```solidity
+// ✅ GOOD — estado antes de la llamada externa
+function supply(address asset, uint256 amount) external {
+    if (!$.assets[asset]) revert JVERALending_Asset_Not_Supported();
+    $.suppliedCollateral[msg.sender] += amount;  // effects first
+    $.collateralAsset[msg.sender] = asset;
+    $.totalSuppliedAssets[asset] += amount;
+    IERC20(asset).safeTransferFrom(msg.sender, address(this), amount);  // interaction last
+}
+
+// ❌ BAD — llamada externa antes de actualizar estado (riesgo reentrancy con ERC777)
+IERC20(asset).safeTransferFrom(msg.sender, address(this), amount);
+$.suppliedCollateral[msg.sender] += amount;
+```
+
+- Tokens ERC777 y similares pueden tener callbacks; el orden importa.
+- Si no es posible cambiar el orden, usar ReentrancyGuard de OpenZeppelin.
+
+---
+
+## Control de acceso
+
+### Funciones que deben protegerse (producción)
+
+| Función | Riesgo | Acción |
+|---------|--------|--------|
+| `_authorizeUpgrade` | Cualquiera puede actualizar el contrato | Restringir a owner o rol ADMIN |
+| `setCreditScore` | Cualquiera puede ponerse score alto | Solo owner/admin o oráculo verificado |
+| `setCreditScoreWeight` | Manipulación de pesos globales | Solo owner/admin |
+| `setThreshold` | Cambio del umbral de préstamo | Solo owner/admin |
+| `withdrawCollateral` (cuando exista) | Retiro con préstamo activo | Validar que no haya deuda |
+
+### Ejemplo para `_authorizeUpgrade`
+
+```solidity
+// ✅ GOOD — producción
+function _authorizeUpgrade(address) internal override onlyRole(DEFAULT_ADMIN_ROLE) {}
+
+// o con Ownable
+function _authorizeUpgrade(address) internal override onlyOwner {}
+```
+
+### Ejemplo para setCreditScore / setThreshold
+
+```solidity
+function setCreditScore(...) external onlyRole(CREDIT_SCORE_SETTER_ROLE) { ... }
+function setThreshold(uint256 _t) external onlyRole(DEFAULT_ADMIN_ROLE) { ... }
+```
+
+---
+
+## Reentrancy
+
+- Todas las transferencias de tokens: usar `SafeERC20`.
+- Preferir CEI antes que añadir `ReentrancyGuard` por defecto.
+- Si hay callbacks o flujos complejos, considerar `nonReentrant` en funciones críticas.
+
+---
+
+## Cálculos y overflow
+
+- Solidity 0.8+ revierte en overflow; no desactivar sin motivo.
+- En divisiones: asegurar que el denominador no sea cero.
+
+```solidity
+// En borrow: loanUtilizationRate = totalLoanAmountTaken / suppliedCollateral
+// suppliedCollateral > 0 porque el usuario hizo supply antes; validar explícitamente si hay dudas
+if ($.suppliedCollateral[msg.sender] == 0) revert JVERALending_No_Collateral();
+```
+
+- `calculateRepaymentPerMonth`: revisar edge cases (termInMonths muy alto, principal 0).
+
+---
+
+## withdrawCollateral (pendiente)
+
+Cuando se implemente:
+
+1. Revertir si `borrowedCollateral[msg.sender] > 0` (préstamo activo).
+2. Verificar `amount <= suppliedCollateral[msg.sender] - borrowedCollateral[msg.sender]` (colateral libre).
+3. Actualizar estado antes del `transfer`.
+4. Emitir evento.
+
+---
+
+## Supply de nuevos assets
+
+- Validar que `asset != address(0)`.
+- Si se añade lógica para registrar nuevos assets, restringir a admin.
+
+---
+
+## Pausable
+
+- El contrato usa `whenNotPaused` en supply/borrow.
+- Asegurar que `pause()` y `unpause()` tengan control de acceso (p. ej. `onlyRole(PAUSER_ROLE)`).

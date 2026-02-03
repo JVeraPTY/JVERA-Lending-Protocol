@@ -35,7 +35,7 @@ Lend/
 
 ## Contrato principal: JVERALending
 
-- **Patrón**: UUPS upgradeable, Pausable, AccessControl (OpenZeppelin).
+- **Patrón**: UUPS upgradeable, Pausable, ReentrancyGuard, AccessControl (OpenZeppelin).
 - **Almacenamiento**: slot fijo tipo “diamond” (`JVERALendingStorage` en `JVERALendingStorageLocation`) para evitar colisiones en upgrades.
 - **Activo base**: `BASE_ASSET` es un contrato que implementa `IJVERA` (función `mint(amount, addr)`).
 
@@ -43,7 +43,8 @@ Lend/
 
 1. **Supply**: el usuario hace `supply(asset, amount)` con un ERC20 soportado. El contrato guarda el colateral y lo asocia al `msg.sender`.
 2. **Borrow**: con colateral y puntuación de crédito suficiente, el usuario llama `borrow(amount, loanLength)` (plazo en meses, 3–12). El contrato mintea JVERA al usuario y registra el préstamo.
-3. **Repay**: el usuario paga con `repayLoan(amount)`. Se aceptan cuotas mensuales exactas o múltiplos; hay lógica de penalizaciones por meses no pagados y periodo de gracia (72h).
+3. **Repay**: el usuario paga con `repayLoan(amount)` o con `repayOutstandingLoans()` para liquidar todo en una tx.
+4. **Withdraw**: tras repagar (o si no hay préstamo activo), el usuario retira colateral excedente con `withdrawCollateral(asset, amount)`.
 
 ### Constantes y parámetros
 
@@ -52,11 +53,11 @@ Lend/
 - `MONTHLY_INTEREST_RATE`: 500 (5% en base 100).
 - **Credit score**: suma ponderada (pesos que deben sumar 100): initial, guarantor, payment history, loan utilization, KYC. Se compara con `threshold` (p. ej. 1000) para permitir borrow.
 
-### Funciones sin implementar / stub
+### Funciones implementadas
 
-- `repayOutstandingLoans()` — vacía.
-- `getCollateralNeededForLoan()` — vacía.
-- `withdrawCollateral(asset, amount)` — vacía.
+- `repayOutstandingLoans()` — paga el total pendiente del préstamo en una tx.
+- `getCollateralNeededForLoan(amount, loanLength)` — colateral mínimo para un préstamo (view).
+- `withdrawCollateral(asset, amount)` — retira colateral libre (sin préstamo activo o excedente).
 
 ### Errores personalizados
 
@@ -72,7 +73,7 @@ Nombres con prefijo `JVERALending_`, p. ej. `JVERALending_AlreadyBorrowed`, `JVE
 - **Framework**: Mocha + Hardhat (ethers, upgrades).
 - **Ubicación**: `test/Lending-test.js`.
 - **Setup**: se despliega proxy de `JVERALending` con `JVERAMock` como token y como asset soportado; se hace mint y approve para el primer account.
-- **Cobertura**: inicialización, supply, borrow (reverts por monto 0, plazo, ya borrowed, colateral insuficiente, credit score), repay (reverts y caso correcto), `calculateRepaymentPerMonth`, pesos de credit score, `setCreditScore`, `setThreshold`.
+- **Cobertura**: inicialización, supply, borrow, repay, access control, `getCollateralNeededForLoan`, `withdrawCollateral`, `repayOutstandingLoans`, `calculateRepaymentPerMonth`, `setCreditScore`, `setThreshold`, `setCreditScoreWeight`.
 
 Ejecutar tests:
 
@@ -90,16 +91,16 @@ cd Lend && npx hardhat test
 
 - Solidity: `^0.8.21` en contratos activos; el proyecto compila con 0.8.24.
 - Storage en struct en slot fijo; acceso vía `_getJVERALendingStorage()`.
-- Eventos: `Supply(supplier, asset, amount)`, `Borrow(borrower, amount)`.
+- Eventos: `Supply(supplier, asset, amount)`, `Borrow(borrower, amount)`, `WithdrawCollateral(supplier, asset, amount)`.
 - SafeERC20 para transferencias de ERC20 y para IJVERA.
 
 ## Notas y limitaciones
 
 1. **Archivos vacíos**: `LendingCore`, `LendingFactory`, `Configurator*`, `LendingStorage`, `ILending` están vacíos; el flujo actual está en `JVERALending` + `IJVERA` + mock.
 2. **OnChainNFT**: contrato ERC721 comentado (identidad/bundle de direcciones); no forma parte del flujo actual de tests ni despliegue.
-3. **CI (`.github/workflows/test.yml`)**: el workflow usa Foundry (`forge build`, `forge test`). El proyecto es Hardhat; los tests reales están en JS. Para que CI refleje el repo, habría que cambiar a `npx hardhat test` (y opcionalmente `npx hardhat compile`) o añadir Foundry y tests en Solidity.
-4. **Control de upgrades**: `_authorizeUpgrade` está vacío; en producción debe restringirse (p. ej. solo owner o rol ADMIN).
-5. **Credit score**: `setCreditScore` y `setCreditScoreWeight` no tienen control de acceso en el código actual; cualquier dirección puede modificar scores/weights.
+3. **CI (`.github/workflows/test.yml`)**: el workflow usa Hardhat (`npx hardhat compile`, `npx hardhat test`).
+4. **Control de upgrades**: `_authorizeUpgrade` restringido a `DEFAULT_ADMIN_ROLE`.
+5. **Credit score y configuración**: `setCreditScore` requiere `CREDIT_SCORE_SETTER_ROLE`; `setCreditScoreWeight` y `setThreshold` requieren `DEFAULT_ADMIN_ROLE`. El deployer recibe ambos roles en `initialize`.
 
 ## Comandos útiles
 

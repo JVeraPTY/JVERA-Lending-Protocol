@@ -2,6 +2,7 @@
 pragma solidity ^0.8.21;
 
 import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
+import {ReentrancyGuardUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/ReentrancyGuardUpgradeable.sol";
 import {AccessControlUpgradeable} from "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
@@ -20,6 +21,7 @@ import {IJVERA} from "./interfaces/IJVERA.sol";
 contract JVERALending is
     Initializable,
     PausableUpgradeable,
+    ReentrancyGuardUpgradeable,
     UUPSUpgradeable,
     AccessControlUpgradeable
 {
@@ -39,6 +41,10 @@ contract JVERALending is
     error JVERALending_Amount_Above_User_Available_Collateral();
     error JVERALending_CreditScoreWeight_Sum_Should_Be_One();
     error JVERALending_Not_Enough_Credit_Score();
+    error JVERALending_Active_Loan_Cannot_Withdraw();
+    error JVERALending_Insufficient_Free_Collateral();
+    error JVERALending_Invalid_Collateral_Asset();
+    error JVERALending_Amount_Must_Be_GT_Zero();
 
     event Supply(
         address indexed supplier,
@@ -47,6 +53,14 @@ contract JVERALending is
     );
 
     event Borrow(address indexed borrower, uint256 amount);
+    event WithdrawCollateral(
+        address indexed supplier,
+        address indexed asset,
+        uint256 amount
+    );
+
+    bytes32 public constant CREDIT_SCORE_SETTER_ROLE =
+        keccak256("CREDIT_SCORE_SETTER_ROLE");
 
     IJVERA public BASE_ASSET;
     uint256 public constant GRACE_PERIOD = 72 hours;
@@ -54,14 +68,14 @@ contract JVERALending is
     uint256 public constant MAX_LOAN_MONTH_LENGTH = 12;
     uint256 public constant MONTHLY_INTEREST_RATE = 500; //5%
 
-    // Credit Score Weight
-    uint256 initialCreditScoreW1;
-    uint256 guarantorScoreW2;
-    uint256 paymentHistoryW3;
-    uint256 loanUtilizationRateW4;
-    uint256 kycW5;
+    // Credit Score Weight (public for getters)
+    uint256 public initialCreditScoreW1;
+    uint256 public guarantorScoreW2;
+    uint256 public paymentHistoryW3;
+    uint256 public loanUtilizationRateW4;
+    uint256 public kycW5;
 
-    uint256 threshold;
+    uint256 public threshold;
 
     // keccak256(abi.encode(uint256(keccak256("jvera.storage.JVERALending")) - 1)) & ~bytes32(uint256(0xff))
     bytes32 private constant JVERALendingStorageLocation =
@@ -97,9 +111,10 @@ contract JVERALending is
         pure
         returns (JVERALendingStorage storage $)
     {
+        bytes32 slot = JVERALendingStorageLocation;
         // slither-disable-next-line assembly
         assembly {
-            $.slot := JVERALendingStorageLocation
+            $.slot := slot
         }
     }
 
@@ -110,8 +125,12 @@ contract JVERALending is
         BASE_ASSET = token;
 
         __Pausable_init();
+        __ReentrancyGuard_init();
         __AccessControl_init();
         __UUPSUpgradeable_init();
+
+        _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        _grantRole(CREDIT_SCORE_SETTER_ROLE, msg.sender);
 
         JVERALendingStorage storage $ = _getJVERALendingStorage();
 
@@ -128,9 +147,9 @@ contract JVERALending is
         threshold = 1000;
     }
 
-    function _authorizeUpgrade(address newImplementation) internal override {}
+    function _authorizeUpgrade(address) internal override onlyRole(DEFAULT_ADMIN_ROLE) {}
 
-    function supply(address asset, uint256 amount) external whenNotPaused {
+    function supply(address asset, uint256 amount) external whenNotPaused nonReentrant {
         JVERALendingStorage storage $ = _getJVERALendingStorage();
         if (!$.assets[asset]) revert JVERALending_Asset_Not_Supported();
 
@@ -145,7 +164,7 @@ contract JVERALending is
 
     // the model we're working with is you offer collateral you can only make one borrow, u must repay that before borrowing again.
 
-    function borrow(uint256 amount, uint256 loanLength) external whenNotPaused {
+    function borrow(uint256 amount, uint256 loanLength) external whenNotPaused nonReentrant {
         if (amount == 0) revert JVERALending_Amount_Cannot_Be_Zero();
         JVERALendingStorage storage $ = _getJVERALendingStorage();
 
@@ -202,11 +221,33 @@ contract JVERALending is
         emit Borrow(msg.sender, amount);
     }
 
-    function repayOutstandingLoans() external {}
+    function repayOutstandingLoans() external nonReentrant {
+        JVERALendingStorage storage $ = _getJVERALendingStorage();
+        if ($.borrowedCollateral[msg.sender] == 0)
+            revert JVERALending_No_Pending_Repayment();
+
+        uint256 loanDuration = $.lockUpDuration[msg.sender] / 30 days;
+        uint256 monthlyPayment = calculateRepaymentPerMonth(
+            $.borrowedCollateral[msg.sender],
+            loanDuration
+        );
+        uint256 monthsLeft = loanDuration - $.monthsRepaid[msg.sender];
+        uint256 totalOwed = monthlyPayment * monthsLeft;
+
+        IERC20(address(BASE_ASSET)).safeTransferFrom(
+            msg.sender,
+            address(this),
+            totalOwed
+        );
+
+        $.monthsRepaid[msg.sender] = loanDuration;
+        $.amountRemaining[msg.sender] = 0;
+        $.totalRepayment[msg.sender] += totalOwed;
+    }
 
     function repayLoan(
         uint256 amount
-    ) external returns (uint256 monthsCovered, uint256 remainingAmount) {
+    ) external nonReentrant returns (uint256 monthsCovered, uint256 remainingAmount) {
         JVERALendingStorage storage $ = _getJVERALendingStorage();
         if (0 == $.borrowedCollateral[msg.sender])
             revert JVERALending_No_Pending_Repayment();
@@ -316,6 +357,38 @@ contract JVERALending is
     }
 
     // calculation needs to be refined down the road.
+    function suppliedCollateral(address user) external view returns (uint256) {
+        return _getJVERALendingStorage().suppliedCollateral[user];
+    }
+
+    function borrowedCollateral(address user) external view returns (uint256) {
+        return _getJVERALendingStorage().borrowedCollateral[user];
+    }
+
+    function amountRemaining(address user) external view returns (uint256) {
+        return _getJVERALendingStorage().amountRemaining[user];
+    }
+
+    function initialCreditScore(address user) external view returns (uint256) {
+        return _getJVERALendingStorage().initialCreditScore[user];
+    }
+
+    function guarantorScore(address user) external view returns (uint256) {
+        return _getJVERALendingStorage().guarantorScore[user];
+    }
+
+    function kyc(address user) external view returns (uint256) {
+        return _getJVERALendingStorage().kyc[user];
+    }
+
+    function totalSuppliedAssets(address asset) external view returns (uint256) {
+        return _getJVERALendingStorage().totalSuppliedAssets[asset];
+    }
+
+    function collateralAsset(address user) external view returns (address) {
+        return _getJVERALendingStorage().collateralAsset[user];
+    }
+
     function calculateRepaymentPerMonth(
         uint256 principal,
         uint256 termInMonths
@@ -327,13 +400,44 @@ contract JVERALending is
         monthlyRepayment = (principal * numerator) / denominator;
     }
 
-    function getCollateralNeededForLoan()
-        public
-        view
-        returns (uint256 collateral)
-    {}
+    function getCollateralNeededForLoan(
+        uint256 amount,
+        uint256 loanLength
+    ) public pure returns (uint256 collateral) {
+        if (
+            loanLength > MAX_LOAN_MONTH_LENGTH ||
+            loanLength < MIN_LOAN_MONTH_LENGTH
+        ) return 0;
+        return amount;
+    }
 
-    function withdrawCollateral(address asset, uint256 amount) external {}
+    function withdrawCollateral(
+        address asset,
+        uint256 amount
+    ) external whenNotPaused nonReentrant {
+        if (amount == 0) revert JVERALending_Amount_Must_Be_GT_Zero();
+        JVERALendingStorage storage $ = _getJVERALendingStorage();
+
+        if ($.collateralAsset[msg.sender] != asset)
+            revert JVERALending_Invalid_Collateral_Asset();
+
+        uint256 freeCollateral = $.borrowedCollateral[msg.sender] == 0
+            ? $.suppliedCollateral[msg.sender]
+            : $.suppliedCollateral[msg.sender] - $.amountRemaining[msg.sender];
+
+        if (amount > freeCollateral)
+            revert JVERALending_Insufficient_Free_Collateral();
+
+        $.suppliedCollateral[msg.sender] -= amount;
+        $.totalSuppliedAssets[asset] -= amount;
+
+        if ($.suppliedCollateral[msg.sender] == 0) {
+            $.collateralAsset[msg.sender] = address(0);
+        }
+
+        IERC20(asset).safeTransfer(msg.sender, amount);
+        emit WithdrawCollateral(msg.sender, asset, amount);
+    }
 
     function setCreditScoreWeight(
         uint256 w1,
@@ -341,7 +445,7 @@ contract JVERALending is
         uint256 w3,
         uint256 w4,
         uint256 w5
-    ) external {
+    ) external onlyRole(DEFAULT_ADMIN_ROLE) {
         if (w1 + w2 + w3 + w4 + w5 != 100)
             revert JVERALending_CreditScoreWeight_Sum_Should_Be_One();
         initialCreditScoreW1 = w1;
@@ -351,7 +455,7 @@ contract JVERALending is
         kycW5 = w5;
     }
 
-    function setThreshold(uint256 _threshold) external {
+    function setThreshold(uint256 _threshold) external onlyRole(DEFAULT_ADMIN_ROLE) {
         threshold = _threshold;
     }
 
@@ -359,7 +463,7 @@ contract JVERALending is
         uint256 _initialCreditScore,
         uint256 _guarantorScore,
         uint256 _kyc
-    ) external {
+    ) external onlyRole(CREDIT_SCORE_SETTER_ROLE) {
         JVERALendingStorage storage $ = _getJVERALendingStorage();
 
         $.initialCreditScore[msg.sender] = _initialCreditScore;

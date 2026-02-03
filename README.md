@@ -36,7 +36,7 @@ Lend/
 
 ## Main Contract: JVERALending
 
-- **Pattern**: UUPS upgradeable, Pausable, AccessControl (OpenZeppelin)
+- **Pattern**: UUPS upgradeable, Pausable, ReentrancyGuard, AccessControl (OpenZeppelin)
 - **Storage**: Fixed slot pattern ("diamond-style") via `JVERALendingStorage` to avoid collisions during upgrades
 - **Base Asset**: `BASE_ASSET` implements `IJVERA` with `mint(amount, addr)`
 
@@ -44,7 +44,8 @@ Lend/
 
 1. **Supply** — User calls `supply(asset, amount)` with a supported ERC20. The contract holds the collateral and associates it with `msg.sender`.
 2. **Borrow** — With sufficient collateral and credit score, user calls `borrow(amount, loanLength)` (term in months, 3–12). The contract mints JVERA to the user and registers the loan.
-3. **Repay** — User repays with `repayLoan(amount)`. Accepts exact monthly installments or multiples; includes grace period (72h) and penalties for missed months.
+3. **Repay** — User repays with `repayLoan(amount)` (monthly or partial) or `repayOutstandingLoans()` (full repayment in one tx). Grace period (72h) and penalties for missed months apply.
+4. **Withdraw** — User withdraws free collateral with `withdrawCollateral(asset, amount)` when no active loan or when there is excess collateral.
 
 ### Parameters
 
@@ -94,7 +95,7 @@ npx hardhat accounts        # List accounts (local task)
 
 - Some contracts (`LendingCore`, `LendingFactory`, `Configurator*`, etc.) are placeholders; the active flow is in `JVERALending` + `IJVERA` + mock.
 - Custom errors use the `JVERALending_` prefix (e.g. `JVERALending_AlreadyBorrowed`, `JVERALending_Not_Enough_Credit_Score`).
-- For production: restrict `_authorizeUpgrade` and add access control to `setCreditScore` / `setCreditScoreWeight`.
+- Access control: `_authorizeUpgrade` restricted to `DEFAULT_ADMIN_ROLE`; `setCreditScore` requires `CREDIT_SCORE_SETTER_ROLE`; `setCreditScoreWeight` and `setThreshold` require `DEFAULT_ADMIN_ROLE`. Deployer receives both roles in `initialize`.
 
 ## License
 

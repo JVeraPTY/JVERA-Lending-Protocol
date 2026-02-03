@@ -1,0 +1,116 @@
+---
+description: Solidity conventions for JVERA Lending Protocol contracts
+globs: contracts/**/*.sol
+alwaysApply: false
+---
+
+# Solidity / Smart Contracts — JVERA Lending Protocol
+
+## Version y pragma
+
+- Usar `pragma solidity ^0.8.21` (o superior compatible con 0.8.24).
+- El proyecto compila con Solidity 0.8.24; mantener compatibilidad.
+
+## Licencia
+
+```solidity
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.21;
+```
+
+## Errores personalizados
+
+- Usar el prefijo del contrato en todos los custom errors.
+- Para `JVERALending`: prefijo `JVERALending_`.
+
+```solidity
+// ✅ GOOD
+error JVERALending_Amount_Cannot_Be_Zero();
+error JVERALending_Not_Enough_Credit_Score();
+error JVERALending_Asset_Not_Supported();
+
+// ❌ BAD
+error AmountCannotBeZero();
+error NotEnoughCreditScore();
+```
+
+## Storage y upgrades (UUPS)
+
+- Usar patrón de slot fijo ("diamond-style") para evitar colisiones en upgrades.
+- Centralizar el estado en un struct y acceder vía función helper.
+- No añadir variables de estado fuera del struct en contratos upgradeables.
+
+```solidity
+bytes32 private constant JVERALendingStorageLocation =
+    keccak256(abi.encode(uint256(keccak256("jvera.storage.JVERALending")) - 1)) & ~bytes32(uint256(0xff));
+
+struct JVERALendingStorage {
+    // ... mappings y state
+}
+
+function _getJVERALendingStorage() private pure returns (JVERALendingStorage storage $) {
+    assembly { $.slot := JVERALendingStorageLocation }
+}
+```
+
+## Transferencias de tokens
+
+- Usar `SafeERC20` para todas las transferencias ERC20.
+- Aplicar tanto a `IERC20` como a `IJVERA` (cuando se use como token).
+
+```solidity
+using SafeERC20 for IJVERA;
+using SafeERC20 for IERC20;
+
+// ✅ GOOD
+IERC20(asset).safeTransferFrom(msg.sender, address(this), amount);
+IERC20(address(BASE_ASSET)).safeTransferFrom(msg.sender, address(this), amount);
+
+// ❌ BAD
+IERC20(asset).transferFrom(msg.sender, address(this), amount);
+```
+
+## Eventos
+
+- Emitir eventos en operaciones que cambien estado relevante.
+- Usar `indexed` para direcciones que se filtren frecuentemente.
+
+```solidity
+event Supply(address indexed supplier, address indexed asset, uint256 amount);
+event Borrow(address indexed borrower, uint256 amount);
+
+emit Supply(msg.sender, asset, amount);
+emit Borrow(msg.sender, amount);
+```
+
+## OpenZeppelin
+
+- Contratos principales: usar `@openzeppelin/contracts-upgradeable`.
+- `Initializable`, `PausableUpgradeable`, `UUPSUpgradeable`, `AccessControlUpgradeable` según necesidad.
+- SafeERC20 desde `@openzeppelin/contracts` (no upgradeable).
+
+## NatSpec
+
+- Añadir `@title`, `@author`, `@notice` y `@dev` en contratos públicos.
+- Documentar parámetros y retornos en funciones externas.
+
+```solidity
+/**
+ * @title JVERA Lending Contract
+ * @author ...
+ * @notice Collateralized lending protocol
+ * @dev UUPS upgradeable, fixed-slot storage
+ */
+```
+
+## Interfaces
+
+- `IJVERA`: define `mint(uint256 amount, address addr) external`.
+- Usar interfaces para desacoplar de implementaciones concretas.
+- Mocks (p. ej. `JVERAMock`) deben implementar las interfaces exactas.
+
+## Constantes y nombres
+
+- Constantes en `UPPER_SNAKE_CASE`: `GRACE_PERIOD`, `MIN_LOAN_MONTH_LENGTH`.
+- Variables de estado en `camelCase`.
+- Funciones en `camelCase`; las internas/privadas con prefijo `_`.

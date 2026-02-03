@@ -1,0 +1,101 @@
+---
+description: Guía para implementar contratos placeholder y stubs del JVERA Lending Protocol
+globs: contracts/{Lending*,Configurator*,interfaces/ILending}.sol
+alwaysApply: false
+---
+
+# Placeholder — Contratos vacíos y stubs
+
+## Resumen
+
+El flujo activo está en `JVERALending`. Los siguientes archivos están vacíos; esta regla guía su implementación futura.
+
+## Contratos vacíos
+
+| Contrato | Propósito probable | Relación |
+|----------|--------------------|----------|
+| `ILending` | Interface común de operaciones lending | Implementada por JVERALending |
+| `LendingCore` | Lógica central (supply, borrow, repay) | Podría extraerse de JVERALending |
+| `LendingStorage` | Struct de storage compartido | Slot fijo, estilo diamond |
+| `LendingFactory` | Crear múltiples instancias de lending | Deploy de proxies |
+| `Configurator` | Configuración del protocolo | Parámetros, assets, thresholds |
+| `ConfiguratorProxy` | Proxy para Configurator upgradeable | Patrón UUPS/TransparentProxy |
+| `ConfiguratorStorage` | Storage del Configurator | Slot fijo para upgrades |
+
+---
+
+## ILending (interface)
+
+```solidity
+interface ILending {
+    function supply(address asset, uint256 amount) external;
+    function borrow(uint256 amount, uint256 loanLength) external;
+    function repayLoan(uint256 amount) external returns (uint256 monthsCovered, uint256 remainingAmount);
+    function withdrawCollateral(address asset, uint256 amount) external;
+}
+```
+
+- Ajustar según las funciones públicas que se quieran exponer.
+- `JVERALending` debería implementar esta interface.
+
+---
+
+## LendingCore / LendingStorage
+
+- Si se refactoriza `JVERALending`:
+  - **LendingStorage**: struct con mappings y state (como `JVERALendingStorage`).
+  - **LendingCore**: funciones puras de lógica; leen/escriben vía storage.
+  - Mantener slot fijo para upgrades; no cambiar layout de storage.
+
+---
+
+## LendingFactory
+
+- Usar `upgrades.deployProxy` para crear instancias de JVERALending (o LendingCore).
+- Inicializar cada instancia con BASE_ASSET y lista de assets soportados.
+- Considerar `create2` si se necesita dirección determinística.
+
+---
+
+## Configurator
+
+- Responsabilidades típicas: threshold, credit score weights, assets soportados, pausa.
+- ConfiguratorProxy: proxy upgradeable para cambiar lógica sin migrar config.
+- ConfiguratorStorage: slot fijo con parámetros de configuración.
+
+---
+
+## Stubs en JVERALending
+
+### repayOutstandingLoans()
+
+- **Objetivo**: liquidar todos los préstamos pendientes del `msg.sender` en una sola tx.
+- Flujo: calcular total adeudado, hacer `safeTransferFrom` del usuario al contrato, actualizar estado (amountRemaining, monthsRepaid, etc.).
+- Requiere: préstamo activo; monto suficiente aprobado.
+
+### getCollateralNeededForLoan(uint256 amount, uint256 loanLength)
+
+- **Objetivo**: devolver el colateral mínimo para un préstamo dado (view).
+- Lógica inversa a borrow: dado `amount` y `loanLength`, el colateral debe ser `>= amount`.
+- Considerar credit score: si el threshold varía, el colateral efectivo puede cambiar.
+- Por ahora: `return amount` (1:1) es un mínimo coherente.
+
+### withdrawCollateral(address asset, uint256 amount)
+
+- **Objetivo**: retirar colateral excedente.
+- Requisitos:
+  1. `borrowedCollateral[msg.sender] == 0` (sin préstamo activo), o
+  2. `suppliedCollateral - borrowedCollateral >= amount` (solo excedente).
+  3. `asset == collateralAsset[msg.sender]`.
+  4. `amount > 0` y `amount <= colateral retirable`.
+- Patrón CEI: actualizar estado, luego `IERC20(asset).safeTransfer(msg.sender, amount)`.
+- Emitir evento `WithdrawCollateral(supplier, asset, amount)`.
+
+---
+
+## Convenciones al implementar
+
+- Seguir reglas de `solidity-smart-contracts.mdc` (errores `JVERALending_`, SafeERC20, etc.).
+- Seguir reglas de `security-defi.mdc` (CEI, control de acceso).
+- Añadir tests en `test/` para cada nueva función o contrato.
+- Actualizar `claude.md` y `README.md` cuando se implemente.

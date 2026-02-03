@@ -192,4 +192,94 @@ describe('Lending Smart Contract', () => {
 
     expect(await jveraLending.threshold()).to.equal(threshold);
   });
+
+  // Access Control
+  it("should revert when non-admin calls setThreshold", async function () {
+    await expect(
+      jveraLending.connect(accounts[1]).setThreshold(500)
+    ).to.be.rejectedWith(/AccessControl/);
+  });
+
+  it("should revert when non-admin calls setCreditScoreWeight", async function () {
+    await expect(
+      jveraLending.connect(accounts[1]).setCreditScoreWeight(30, 20, 20, 15, 15)
+    ).to.be.rejectedWith(/AccessControl/);
+  });
+
+  it("should revert when non-credit-setter calls setCreditScore", async function () {
+    await expect(
+      jveraLending.connect(accounts[1]).setCreditScore(80, 90, 95)
+    ).to.be.rejectedWith(/AccessControl/);
+  });
+
+  // getCollateralNeededForLoan
+  it("should return collateral needed for loan", async function () {
+    const collateral = await jveraLending.getCollateralNeededForLoan(100, 6);
+    expect(collateral).to.equal(100);
+  });
+
+  it("should return 0 for invalid loan length", async function () {
+    expect(await jveraLending.getCollateralNeededForLoan(100, 15)).to.equal(0);
+    expect(await jveraLending.getCollateralNeededForLoan(100, 1)).to.equal(0);
+  });
+
+  // withdrawCollateral
+  it("should withdraw collateral when no active loan", async function () {
+    await jveraLending.supply(jveraToken.target, 200);
+    await expect(jveraLending.withdrawCollateral(jveraToken.target, 100))
+      .to.emit(jveraLending, "WithdrawCollateral")
+      .withArgs(accounts[0].address, jveraToken.target, 100);
+    expect(await jveraLending.suppliedCollateral(accounts[0].address)).to.equal(100);
+  });
+
+  it("should revert withdraw when amount is zero", async function () {
+    await jveraLending.supply(jveraToken.target, 100);
+    await expect(
+      jveraLending.withdrawCollateral(jveraToken.target, 0)
+    ).to.be.rejectedWith("JVERALending_Amount_Must_Be_GT_Zero");
+  });
+
+  it("should revert withdraw with wrong asset", async function () {
+    await jveraLending.supply(jveraToken.target, 100);
+    await expect(
+      jveraLending.withdrawCollateral(accounts[1].address, 50)
+    ).to.be.rejectedWith("JVERALending_Invalid_Collateral_Asset");
+  });
+
+  it("should revert withdraw when amount exceeds free collateral", async function () {
+    await jveraLending.supply(jveraToken.target, 100);
+    await (await jveraLending.setCreditScore(4000, 100, 100)).wait();
+    await (await jveraLending.borrow(80, 6)).wait();
+    await expect(
+      jveraLending.withdrawCollateral(jveraToken.target, 50)
+    ).to.be.rejectedWith("JVERALending_Insufficient_Free_Collateral");
+  });
+
+  it("should withdraw free collateral with active loan after partial supply", async function () {
+    await jveraLending.supply(jveraToken.target, 200);
+    await (await jveraLending.setCreditScore(4000, 100, 100)).wait();
+    await (await jveraLending.borrow(100, 6)).wait();
+    const freeCollateral = 100;
+    await jveraLending.withdrawCollateral(jveraToken.target, freeCollateral);
+    expect(await jveraLending.suppliedCollateral(accounts[0].address)).to.equal(100);
+  });
+
+  // repayOutstandingLoans
+  it("should revert repayOutstandingLoans when no loan", async function () {
+    await expect(jveraLending.repayOutstandingLoans()).to.be.rejectedWith(
+      "JVERALending_No_Pending_Repayment"
+    );
+  });
+
+  it("should repay full loan with repayOutstandingLoans", async function () {
+    await jveraLending.supply(jveraToken.target, 100);
+    await (await jveraLending.setCreditScore(4000, 100, 100)).wait();
+    await (await jveraLending.borrow(100, 6)).wait();
+    const monthlyPayment = await jveraLending.calculateRepaymentPerMonth(100, 6);
+    const totalOwed = monthlyPayment * 6n;
+    await (await jveraToken.connect(accounts[0]).mint(totalOwed, accounts[0].address)).wait();
+    await (await jveraToken.connect(accounts[0]).approve(jveraLending.target, totalOwed)).wait();
+    await jveraLending.repayOutstandingLoans();
+    expect(await jveraLending.amountRemaining(accounts[0].address)).to.equal(0);
+  });
 })
